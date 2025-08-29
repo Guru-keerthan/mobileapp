@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Drowsiness Detection System</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .status-light {
+            transition: all 0.3s ease-in-out;
+        }
+        .status-awake {
+            background-color: #22c55e; /* green-500 */
+            box-shadow: 0 0 15px #22c55e;
+        }
+        .status-drowsy {
+            background-color: #ef4444; /* red-500 */
+            box-shadow: 0 0 20px #ef4444;
+            animation: pulse 1s infinite;
+        }
+        .status-disconnected {
+            background-color: #64748b; /* slate-500 */
+            box-shadow: 0 0 10px #64748b;
+        }
+         @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.1); }
+            100% { transform: scale(1); }
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-4xl bg-gray-800 rounded-2xl shadow-2xl p-6 md:p-8">
+        <h1 class="text-3xl md:text-4xl font-bold text-center mb-2 text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-teal-300">Drowsiness Detection System</h1>
+        <p class="text-center text-gray-400 mb-6">Real-time monitoring of driver alertness.</p>
+
+        <div class="grid grid-cols-1 md:grid-cols-5 gap-6">
+            <!-- Video Feed Section -->
+            <div class="md:col-span-3 bg-black rounded-lg overflow-hidden border-2 border-gray-700">
+                <video id="videoFeed" autoplay playsinline class="w-full h-auto"></video>
+                <!-- Canvas is used for capturing frames but is not displayed -->
+                <canvas id="canvas" class="hidden"></canvas>
+            </div>
+
+            <!-- Status and Controls Section -->
+            <div class="md:col-span-2 flex flex-col justify-between bg-gray-700/50 rounded-lg p-6">
+                <div>
+                    <h2 class="text-xl font-semibold mb-4 text-gray-200">System Status</h2>
+                    <div class="flex items-center space-x-4 p-4 bg-gray-800 rounded-lg">
+                        <div id="statusLight" class="w-8 h-8 rounded-full status-light status-disconnected"></div>
+                        <span id="statusText" class="text-2xl font-medium">Disconnected</span>
+                    </div>
+                     <p id="systemMessage" class="text-sm text-gray-400 mt-3 h-10"></p>
+                </div>
+               
+                <div class="mt-6">
+                     <h3 class="text-lg font-semibold mb-3 text-gray-200">Controls</h3>
+                     <button id="startButton" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-lg transition duration-300 shadow-lg">
+                        Start Monitoring
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <footer class="mt-8 text-center text-gray-500 text-sm">
+        <p>Powered by Java, WebSockets, and OpenCV</p>
+    </footer>
+
+    <script>
+        // DOM Elements
+        const video = document.getElementById('videoFeed');
+        const canvas = document.getElementById('canvas');
+        const context = canvas.getContext('2d');
+        const startButton = document.getElementById('startButton');
+        const statusLight = document.getElementById('statusLight');
+        const statusText = document.getElementById('statusText');
+        const systemMessage = document.getElementById('systemMessage');
+
+        let websocket;
+        let stream;
+        let intervalId;
+        const FPS = 10; // Send 10 frames per second to the server
+
+        // --- WebSocket Logic ---
+        function connectWebSocket() {
+            // Determine WebSocket protocol based on page protocol
+            const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            // Construct the WebSocket URL. Assumes server is on same host/port.
+            // You may need to change 'localhost:8080' if your server is elsewhere.
+            const wsURL = `${wsProtocol}//${window.location.hostname}:8080/drowsiness-detector/drowsiness`;
+            
+            systemMessage.textContent = `Connecting to ${wsURL}...`;
+            websocket = new WebSocket(wsURL);
+
+            websocket.onopen = () => {
+                console.log('WebSocket connection established.');
+                systemMessage.textContent = "Connection successful. Ready to monitor.";
+                updateStatus('AWAKE', 'Connected'); // Default to awake on connect
+                startButton.textContent = 'Stop Monitoring';
+                startButton.classList.replace('bg-blue-600', 'bg-red-600');
+                startButton.classList.replace('hover:bg-blue-700', 'hover:bg-red-700');
+                startSendingFrames();
+            };
+
+            websocket.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    console.log('Message from server:', data);
+                    updateStatus(data.status, data.message);
+                } catch (error) {
+                    console.error("Failed to parse server message:", event.data);
+                }
+            };
+
+            websocket.onclose = () => {
+                console.log('WebSocket connection closed.');
+                systemMessage.textContent = 'Connection to server lost. Please try again.';
+                stopMonitoring();
+                updateStatus('DISCONNECTED', 'Disconnected');
+            };
+
+            websocket.onerror = (error) => {
+                console.error('WebSocket error:', error);
+                systemMessage.textContent = 'Failed to connect to the server. Is it running?';
+                stopMonitoring();
+                updateStatus('DISCONNECTED', 'Error');
+            };
+        }
+
+        function updateStatus(status, message = '') {
+            statusLight.className = 'w-8 h-8 rounded-full status-light'; // Reset classes
+            switch (status) {
+                case 'AWAKE':
+                    statusLight.classList.add('status-awake');
+                    statusText.textContent = 'Awake';
+                    break;
+                case 'DROWSY':
+                    statusLight.classList.add('status-drowsy');
+                    statusText.textContent = 'Drowsy!';
+                    break;
+                default:
+                    statusLight.classList.add('status-disconnected');
+                    statusText.textContent = 'Disconnected';
+                    break;
+            }
+            if (message) {
+                 systemMessage.textContent = message;
+            }
+        }
+
+        // --- Video Processing Logic ---
+        async function startMonitoring() {
+            try {
+                if (!stream) {
+                    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                    video.srcObject = stream;
+                    await video.play();
+
+                    // Match canvas dimensions to the video's actual dimensions
+                    video.addEventListener('loadedmetadata', () => {
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                    });
+                }
+                connectWebSocket();
+
+            } catch (err) {
+                console.error("Error accessing webcam: ", err);
+                systemMessage.textContent = "Could not access webcam. Please grant permission and try again.";
+            }
+        }
+
+        function stopMonitoring() {
+            if (intervalId) {
+                clearInterval(intervalId);
+                intervalId = null;
+            }
+            if (websocket && websocket.readyState === WebSocket.OPEN) {
+                websocket.close();
+            }
+            
+            // Note: Don't stop the video stream, just the analysis.
+            // if (stream) {
+            //     stream.getTracks().forEach(track => track.stop());
+            //     stream = null;
+            //     video.srcObject = null;
+            // }
+
+            startButton.textContent = 'Start Monitoring';
+            startButton.classList.replace('bg-red-600', 'bg-blue-600');
+            startButton.classList.replace('hover:bg-red-700', 'hover:bg-blue-700');
+            updateStatus('DISCONNECTED', 'Monitoring stopped.');
+        }
+
+        function sendFrame() {
+            if (websocket && websocket.readyState === WebSocket.OPEN && canvas.width > 0 && canvas.height > 0) {
+                // Draw the current video frame to the hidden canvas
+                context.drawImage(video, 0, 0, canvas.width, canvas.height);
+                // Get the frame as a JPEG image in Base64 format
+                const dataURL = canvas.toDataURL('image/jpeg', 0.7); // 0.7 quality
+                // Send the Base64 string to the server. We remove the header part.
+                websocket.send(dataURL.split(',')[1]);
+            }
+        }
+
+        function startSendingFrames() {
+            if (intervalId) {
+                clearInterval(intervalId);
+            }
+            intervalId = setInterval(sendFrame, 1000 / FPS);
+        }
+
+        // --- Event Listeners ---
+        startButton.addEventListener('click', () => {
+            if (startButton.textContent.includes('Start')) {
+                startMonitoring();
+            } else {
+                stopMonitoring();
+            }
+        });
+    </script>
+</body>
+</html>
